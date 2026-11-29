@@ -1,0 +1,15 @@
+{
+  "total_predictions": 0,
+  "correct_predictions": 0,
+  "weights": {
+    "trend_ma": 0.2,
+    "momentum_rsi_macd": 0.15,
+    "valuation_pe_pb": 0.2,
+    "national_team_etf": 0.2,
+    "social_financing_macro": 0.15,
+    "rmb_liquidity": 0.1
+  },
+  "lessons": [
+    "沪深300的PE与PB历史百分位决定了中长期安全垫，当估值处于近10年30%分位以下且伴随510300放量护盘时，月度与季度定投胜率显著提升。"
+  ]
+}
