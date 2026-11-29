@@ -3,6 +3,7 @@ import json
 import datetime
 import pandas as pd
 import yfinance as yf
+import akshare as ak
 from google import genai
 
 LOG_FILE = "history_log.json"
@@ -25,7 +26,6 @@ def save_json(path, data):
 
 
 def call_gemini_json(prompt):
-    """自动探测当前账号可用的免费 Flash 模型并带重试调用，防止模型改名失效"""
     candidate_models = []
     try:
         for m in client.models.list():
@@ -61,24 +61,110 @@ def call_gemini_json(prompt):
         except Exception as e:
             last_err = e
             continue
+    raise RuntimeError(f"所有候选模型均调用失败: {last_err}")
 
-    raise RuntimeError(f"所有候选模型均调用失败，最后一次错误: {last_err}")
+
+def fetch_csi300_valuation():
+    """通过 akshare 获取沪深300官方 PE-TTM、PB 市净率、股息率及其近10年历史百分位"""
+    val_info = {
+        "pe_ttm": None,
+        "pe_10y_percentile": None,
+        "pb": None,
+        "pb_10y_percentile": None,
+        "dividend_yield": None,
+        "valuation_summary": "暂未获取到最新估值快照（按常规估值评估）",
+    }
+    try:
+        val_df = ak.stock_zh_index_value_csindex(symbol="000300")
+        if val_df is not None and len(val_df) >= 20:
+            # 筛选最近10年（约2430个交易日）
+            recent_10y = val_df.tail(2430).copy()
+            pe_col = [c for c in val_df.columns if "市盈率" in c][0]
+            pb_col = [c for c in val_df.columns if "市净率" in c]
+            dy_col = [c for c in val_df.columns if "股息率" in c]
+
+            pe_series = pd.to_numeric(recent_10y[pe_col], errors="coerce").dropna()
+            pe_now = round(float(pe_series.iloc[-1]), 2)
+            pe_pct = round(float((pe_series <= pe_now).mean() * 100), 1)
+            val_info["pe_ttm"] = pe_now
+            val_info["pe_10y_percentile"] = pe_pct
+
+            summary_parts = [f"PE-TTM {pe_now}倍（近10年 {pe_pct}% 分位）"]
+
+            if pb_col:
+                pb_series = pd.to_numeric(recent_10y[pb_col[0]], errors="coerce").dropna()
+                if len(pb_series) > 10:
+                    pb_now = round(float(pb_series.iloc[-1]), 2)
+                    pb_pct = round(float((pb_series <= pb_now).mean() * 100), 1)
+                    val_info["pb"] = pb_now
+                    val_info["pb_10y_percentile"] = pb_pct
+                    summary_parts.append(f"PB {pb_now}倍（近10年 {pb_pct}% 分位）")
+
+            if dy_col:
+                dy_series = pd.to_numeric(recent_10y[dy_col[0]], errors="coerce").dropna()
+                if len(dy_series) > 0:
+                    dy_now = round(float(dy_series.iloc[-1]), 2)
+                    val_info["dividend_yield"] = dy_now
+                    summary_parts.append(f"股息率 {dy_now}%")
+
+            val_info["valuation_summary"] = " ｜ ".join(summary_parts)
+    except Exception:
+        pass
+    return val_info
+
+
+def fetch_china_macro_and_etf():
+    """获取社融增量、M1/M2增速、核心300ETF(510300)国家队护盘量能信号"""
+    macro_info = {
+        "social_financing_summary": "暂未获取到最新月度社融更新",
+        "m1_m2_summary": "暂无最新M1/M2数据",
+        "etf_510300_vol_ratio": 1.0,
+        "national_team_signal": "正常交易量能，无明显国家队护盘放量异动",
+    }
+
+    try:
+        shrz_df = ak.macro_china_shrzgm()
+        if shrz_df is not None and len(shrz_df) >= 2:
+            latest_sf = shrz_df.iloc[-1]
+            prev_sf = shrz_df.iloc[-2]
+            macro_info["social_financing_summary"] = (
+                f"{latest_sf.iloc[0]}社融增量 {float(latest_sf.iloc[1]):.0f}亿元（前值 {float(prev_sf.iloc[1]):.0f}亿元）"
+            )
+    except Exception:
+        pass
+
+    try:
+        ms_df = ak.macro_china_money_supply()
+        if ms_df is not None and len(ms_df) >= 1:
+            row = ms_df.iloc[0] if "202" in str(ms_df.iloc[0, 0]) else ms_df.iloc[-1]
+            macro_info["m1_m2_summary"] = f"统计期 {row.iloc[0]} | M2同比 {row.iloc[2]}% | M1同比 {row.iloc[5]}%"
+    except Exception:
+        pass
+
+    try:
+        etf_df = ak.fund_etf_hist_em(symbol="510300", period="daily", adjust="")
+        if etf_df is not None and len(etf_df) >= 20:
+            vol_now = float(etf_df["成交额"].iloc[-1])
+            vol_ma20 = float(etf_df["成交额"].tail(20).mean())
+            etf_ret = float(etf_df["涨跌幅"].iloc[-1])
+            ratio = round(vol_now / vol_ma20, 2) if vol_ma20 > 0 else 1.0
+            macro_info["etf_510300_vol_ratio"] = ratio
+            if ratio >= 1.8 and etf_ret >= -0.5:
+                macro_info["national_team_signal"] = f"核心300ETF放量至20日均量 {ratio} 倍且抗跌，疑似存在国家队/大资金护盘承接"
+            elif ratio >= 1.5:
+                macro_info["national_team_signal"] = f"核心300ETF明显放量（量比 {ratio}），机构大资金换手活跃"
+            else:
+                macro_info["national_team_signal"] = f"核心300ETF量比 {ratio}，大资金运行平稳"
+    except Exception:
+        pass
+
+    return macro_info
 
 
 def fetch_ashare_data():
-    """
-    纯以 A 股数据为核心：
-    - 000300.SS: 沪深300指数（核心标的）
-    - 000001.SS: 上证指数（大盘权重风向）
-    - 399006.SZ: 创业板指（A股成长与风险偏好风向）
-    - CNY=X / CNH=X: 在岸/离岸人民币汇率（A股外资与流动性核心指标）
-    """
     tickers = ["000300.SS", "000001.SS", "399006.SZ", "CNH=X"]
     raw = yf.download(tickers, period="10y", interval="1d", progress=False)
-    close_df = raw["Close"]
-    high_df = raw["High"]
-    low_df = raw["Low"]
-    vol_df = raw["Volume"]
+    close_df, high_df, low_df, vol_df = raw["Close"], raw["High"], raw["Low"], raw["Volume"]
 
     df = pd.DataFrame(index=close_df.index)
     df["Close"] = close_df["000300.SS"]
@@ -87,23 +173,20 @@ def fetch_ashare_data():
     df["Volume"] = vol_df["000300.SS"]
     df = df.dropna(subset=["Close"])
 
-    # A 股多周期未来收益率（1日、5日=1周、21日=1月、63日=1季）
     df["Ret_1D"] = df["Close"].pct_change()
     df["Next_1D"] = df["Close"].pct_change(1).shift(-1)
     df["Next_1W"] = df["Close"].pct_change(5).shift(-5)
     df["Next_1M"] = df["Close"].pct_change(21).shift(-21)
     df["Next_1Q"] = df["Close"].pct_change(63).shift(-63)
 
-    # 核心均线与布林带（A股技术支撑与压力核心标尺）
     df["MA20"] = df["Close"].rolling(20).mean()
-    df["MA60"] = df["Close"].rolling(60).mean()   # 季线（A股生命线）
-    df["MA120"] = df["Close"].rolling(120).mean() # 半年线
-    df["MA200"] = df["Close"].rolling(200).mean() # 年线（牛熊分界）
+    df["MA60"] = df["Close"].rolling(60).mean()
+    df["MA120"] = df["Close"].rolling(120).mean()
+    df["MA200"] = df["Close"].rolling(200).mean()
     std20 = df["Close"].rolling(20).std()
     df["BB_Upper"] = df["MA20"] + 2 * std20
     df["BB_Lower"] = df["MA20"] - 2 * std20
 
-    # RSI(14)、MACD 与成交量量比
     delta = df["Close"].diff()
     gain = delta.clip(lower=0).rolling(14).mean()
     loss = (-delta.clip(upper=0)).rolling(14).mean()
@@ -118,7 +201,6 @@ def fetch_ashare_data():
     rsi_now = latest["RSI14"]
     above_ma20 = latest["Close"] > latest["MA20"]
 
-    # 10年 A 股历史同形态多周期上涨概率统计
     hist = df.dropna(subset=["RSI14", "MA20"])
     similar = hist[
         (hist["RSI14"].between(rsi_now - 6, rsi_now + 6))
@@ -129,17 +211,12 @@ def fetch_ashare_data():
         s = similar[col].dropna()
         return round(float((s > 0).mean() * 100), 1) if len(s) > 15 else default_val
 
-    recent_60d_high = round(float(df["High"].tail(60).max()), 2)
-    recent_60d_low = round(float(df["Low"].tail(60).min()), 2)
-
     sh_s = close_df["000001.SS"].dropna()
     cyb_s = close_df["399006.SZ"].dropna()
     cnh_s = close_df["CNH=X"].dropna()
 
-    # 大小盘风格分化度（沪深300当日涨跌幅 - 创业板指当日涨跌幅）
     csi_ret = float(latest["Ret_1D"] * 100)
     cyb_ret = float(cyb_s.pct_change().iloc[-1] * 100)
-    style_spread = round(csi_ret - cyb_ret, 2)
 
     return {
         "date": df.index[-1].strftime("%Y-%m-%d"),
@@ -150,7 +227,7 @@ def fetch_ashare_data():
         "sh_index_change_pct": round(float(sh_s.pct_change().iloc[-1] * 100), 2),
         "chinext_close": round(float(cyb_s.iloc[-1]), 2),
         "chinext_change_pct": round(cyb_ret, 2),
-        "large_vs_growth_spread": style_spread,
+        "valuation": fetch_csi300_valuation(),
         "levels": {
             "ma20": round(float(latest["MA20"]), 2),
             "ma60": round(float(latest["MA60"]), 2),
@@ -158,13 +235,14 @@ def fetch_ashare_data():
             "ma200": round(float(latest["MA200"]), 2),
             "bb_upper": round(float(latest["BB_Upper"]), 2),
             "bb_lower": round(float(latest["BB_Lower"]), 2),
-            "recent_60d_high": recent_60d_high,
-            "recent_60d_low": recent_60d_low,
+            "recent_60d_high": round(float(df["High"].tail(60).max()), 2),
+            "recent_60d_low": round(float(df["Low"].tail(60).min()), 2),
         },
         "rsi14": round(float(latest["RSI14"]), 2),
         "macd_hist": round(float(latest["MACD_Hist"]), 3),
         "usdcnh_rate": round(float(cnh_s.iloc[-1]), 4),
         "usdcnh_change_pct": round(float(cnh_s.pct_change().iloc[-1] * 100), 2),
+        "macro_and_national_team": fetch_china_macro_and_etf(),
         "hist_probs": {
             "sample_count": int(len(similar)),
             "prob_1d": calc_prob("Next_1D", 51.5),
@@ -176,15 +254,14 @@ def fetch_ashare_data():
 
 
 def review_yesterday(snapshot, logs, state):
-    """每个 A 股交易日收盘后自动检讨昨日预测对错，并调整权重与经验库"""
     if not logs:
-        return "首次运行，已建立沪深300多周期分析基准。", state
+        return "首次运行，已建立包含PE/PB历史分位、社融与国家队ETF信号的沪深300分析基准。", state
 
     last_pred = logs[-1]
     if last_pred.get("reviewed_for_date") == snapshot["date"]:
         return last_pred.get("review_summary", "今日已完成复盘。"), state
     if last_pred["predict_based_on_date"] == snapshot["date"]:
-        return "A股尚未开启新交易日（周末或节假日休市），沿用最新分析。", state
+        return "A股尚未开启新交易日（周末或休市期间），沿用最新分析。", state
 
     actual_up = snapshot["csi300_change_pct"] > 0
     pred_up = last_pred["forecast"]["1d"]["up_prob"] >= 50
@@ -193,13 +270,13 @@ def review_yesterday(snapshot, logs, state):
     prompt = f"""
 你是专注中国 A 股与沪深300的量化策略复盘专家。对比昨日预测与今日 A 股实际收盘结果，更新策略权重与经验库。
 【昨日预测】：{json.dumps(last_pred["forecast"]["1d"], ensure_ascii=False)}
-【今日 A 股实际结果({snapshot['date']})】：沪深300涨跌幅 {snapshot['csi300_change_pct']}%，量比 {snapshot['vol_ratio_20d']}，上证涨跌幅 {snapshot['sh_index_change_pct']}%，创业板涨跌幅 {snapshot['chinext_change_pct']}%，人民币汇率变化 {snapshot['usdcnh_change_pct']}%
+【今日 A 股实际结果({snapshot['date']})】：沪深300涨跌幅 {snapshot['csi300_change_pct']}%，国家队ETF信号：{snapshot['macro_and_national_team']['national_team_signal']}，人民币变化 {snapshot['usdcnh_change_pct']}%，当前估值：{snapshot['valuation']['valuation_summary']}
 【当前策略状态】：{json.dumps(state, ensure_ascii=False)}
 
 严格返回纯 JSON（不要包含 Markdown 标记），包含字段：
 - "review_summary": "一句话总结昨日预测对错及A股盘面核心原因（45字以内）"
-- "updated_weights": 权重字典（总和为1.0，键为 trend_ma, momentum_rsi_macd, volume_liquidity, style_rotation, rmb_liquidity, hist_base_rate）
-- "new_lessons": 精简经验列表（最多保留最近5条针对A股与沪深300的核心规律）
+- "updated_weights": 权重字典（总和为1.0，键为 trend_ma, momentum_rsi_macd, valuation_pe_pb, national_team_etf, social_financing_macro, rmb_liquidity）
+- "new_lessons": 精简经验列表（最多保留最近5条针对沪深300的核心规律）
 """
     res = call_gemini_json(prompt)
 
@@ -218,33 +295,32 @@ def review_yesterday(snapshot, logs, state):
 
 
 def predict_multi_horizon(snapshot, state):
-    """生成日/周/月/季四周期涨跌概率 + A股支撑位与压力位通俗简析"""
     prompt = f"""
-你是服务于【长期定投沪深300】投资者的量化策略分析师。请完全基于 A 股自身量价技术面、均线结构、大小盘分化情绪、人民币汇率流动性及10年历史统计，给出短中长期结合的分析。
-【最新 A 股数据与关键点位】：{json.dumps(snapshot, ensure_ascii=False)}
+你是服务于【长期定投沪深300】投资者的量化策略分析师。请结合 A 股量价技术面、PE-TTM与PB市净率历史百分位、社融信贷周期、核心300ETF（国家队风向标）资金异动及人民币汇率，给出短中长期结合的分析。
+注意：PE/PB历史分位与股息率主要决定 1M（下月）和 1Q（下季）定投安全垫与加减码策略；1D和1W主要看量能与资金信号。
+【最新 A 股与估值数据】：{json.dumps(snapshot, ensure_ascii=False)}
 【进化后的权重与历史教训】：{json.dumps(state, ensure_ascii=False)}
 
 严格返回纯 JSON（不要包含 Markdown 标记），包含以下结构：
 {{
   "forecast": {{
-    "1d": {{"up_prob": 整数, "reason": "下一交易日A股核心逻辑（35字以内）"}},
+    "1d": {{"up_prob": 整数, "reason": "下一交易日A股核心逻辑（结合量能与ETF护盘信号，35字以内）"}},
     "1w": {{"up_prob": 整数, "reason": "下一周波段趋势逻辑（35字以内）"}},
-    "1m": {{"up_prob": 整数, "reason": "下个月定投周期逻辑（35字以内）"}},
-    "1q": {{"up_prob": 整数, "reason": "下个季度A股估值与趋势逻辑（35字以内）"}}
+    "1m": {{"up_prob": 整数, "reason": "下个月定投周期逻辑（结合社融与PE/PB分位，35字以内）"}},
+    "1q": {{"up_prob": 整数, "reason": "下个季度A股宏观信用与估值修复逻辑（35字以内）"}}
   }},
   "support_resistance": {{
-    "stance": "用一句话通俗概括当前沪深300所处位置（如：站稳20日线与60日季线上方、接近布林上轨压力区，或回踩年线支撑区）",
-    "resistance_desc": "简述上方压力/阻力位大致区间及含义（45字以内，结合MA20/布林上轨/近60日高点，不需要死板精确到小数点）",
-    "support_desc": "简述下方支撑位大致区间及含义（45字以内，结合MA20/MA60季线/MA200年线/近60日低点）"
+    "stance": "用一句话通俗概括当前沪深300所处位置",
+    "resistance_desc": "简述上方压力/阻力位大致区间及含义（45字以内）",
+    "support_desc": "简述下方支撑位大致区间及含义（45字以内）"
   }},
-  "dca_action": "针对每月定投沪深300（如510300/3188）的简短操作建议（45字以内）"
+  "dca_action": "结合当前PE/PB历史百分位与技术位置，给出本月定投沪深300的简短建议（45字以内）"
 }}
 """
     return call_gemini_json(prompt)
 
 
 def render_webpage_markdown(snapshot, pred_data, review_summary, state):
-    """生成专为手机竖屏优化的 A 股报告网页"""
     hk_now = (datetime.datetime.utcnow() + datetime.timedelta(hours=8)).strftime("%Y-%m-%d %H:%M")
     acc_str = (
         f"{state['correct_predictions']}/{state['total_predictions']} "
@@ -257,6 +333,8 @@ def render_webpage_markdown(snapshot, pred_data, review_summary, state):
     sr = pred_data["support_resistance"]
     lv = snapshot["levels"]
     hp = snapshot["hist_probs"]
+    mc = snapshot["macro_and_national_team"]
+    val = snapshot["valuation"]
 
     md = f"""# 🇨🇳 沪深300 定投多周期晴雨表
 > **A股数据基准日**：{snapshot['date']}（15:00收盘）  
@@ -288,12 +366,13 @@ def render_webpage_markdown(snapshot, pred_data, review_summary, state):
 
 ---
 
-### 三、 A股量价与资金情绪快照
+### 三、 估值分位、社融宏观与资金快照
 
+- **沪深300 核心估值**：{val['valuation_summary']}
+- **社融与信贷周期**：{mc['social_financing_summary']} ｜ {mc['m1_m2_summary']}
+- **国家队/核心ETF动向 (510300)**：{mc['national_team_signal']}
 - **沪深 300 指数**：`{snapshot['csi300_close']}` (**{snapshot['csi300_change_pct']:+.2f}%**) ｜ 20日量比：`{snapshot['vol_ratio_20d']}`
-- **A股大盘风向**：上证指数 `{snapshot['sh_index_close']}` (**{snapshot['sh_index_change_pct']:+.2f}%**) ｜ 创业板指 `{snapshot['chinext_close']}` (**{snapshot['chinext_change_pct']:+.2f}%**)
-- **动量与强弱**：RSI(14) = `{snapshot['rsi14']}`（>70偏热，<30超卖） ｜ MACD柱 = `{snapshot['macd_hist']}` ｜ 大盘/成长强弱差 `{snapshot['large_vs_growth_spread']:+.2f}%`
-- **汇率流动性**：离岸人民币 `{snapshot['usdcnh_rate']}` (**{snapshot['usdcnh_change_pct']:+.2f}%**，下跌代表人民币升值利好A股)
+- **动量与汇率**：RSI(14) = `{snapshot['rsi14']}` ｜ MACD柱 = `{snapshot['macd_hist']}` ｜ 离岸人民币 `{snapshot['usdcnh_rate']}` ({snapshot['usdcnh_change_pct']:+.2f}%)
 
 ---
 
@@ -314,14 +393,16 @@ def main():
         "total_predictions": 0,
         "correct_predictions": 0,
         "weights": {
-            "trend_ma": 0.25,
-            "momentum_rsi_macd": 0.20,
-            "volume_liquidity": 0.20,
-            "style_rotation": 0.10,
+            "trend_ma": 0.20,
+            "momentum_rsi_macd": 0.15,
+            "valuation_pe_pb": 0.20,
+            "national_team_etf": 0.20,
+            "social_financing_macro": 0.15,
             "rmb_liquidity": 0.10,
-            "hist_base_rate": 0.15,
         },
-        "lessons": ["沪深300对成交量放大（量比>1.1）与60日季线支撑反应敏感，缩量下跌时不宜盲目抄底，放量站稳均线胜率更高。"],
+        "lessons": [
+            "沪深300的PE与PB历史百分位决定了中长期安全垫，当估值处于近10年30%分位以下且伴随510300放量护盘时，月度与季度定投胜率显著提升。"
+        ],
     }
 
     logs = load_json(LOG_FILE, [])
