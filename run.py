@@ -26,6 +26,7 @@ def save_json(path, data):
 
 
 def call_gemini_json(prompt):
+    """自动探测当前账号可用的免费 Flash 模型并带重试调用，彻底防止模型改名导致 404"""
     candidate_models = []
     try:
         for m in client.models.list():
@@ -61,11 +62,12 @@ def call_gemini_json(prompt):
         except Exception as e:
             last_err = e
             continue
-    raise RuntimeError(f"所有候选模型均调用失败: {last_err}")
+
+    raise RuntimeError(f"所有候选模型均调用失败，最后一次错误: {last_err}")
 
 
 def fetch_csi300_valuation():
-    """通过 akshare 获取沪深300官方 PE-TTM、PB 市净率、股息率及其近10年历史百分位"""
+    """获取沪深300官方 PE-TTM、PB 市净率、股息率及其近10年历史百分位"""
     val_info = {
         "pe_ttm": None,
         "pe_10y_percentile": None,
@@ -77,7 +79,6 @@ def fetch_csi300_valuation():
     try:
         val_df = ak.stock_zh_index_value_csindex(symbol="000300")
         if val_df is not None and len(val_df) >= 20:
-            # 筛选最近10年（约2430个交易日）
             recent_10y = val_df.tail(2430).copy()
             pe_col = [c for c in val_df.columns if "市盈率" in c][0]
             pb_col = [c for c in val_df.columns if "市净率" in c]
@@ -162,6 +163,7 @@ def fetch_china_macro_and_etf():
 
 
 def fetch_ashare_data():
+    """整合 A 股行情技术面 + PE/PB估值分位 + 社融宏观 + 国家队ETF资金信号 + 离岸人民币汇率"""
     tickers = ["000300.SS", "000001.SS", "399006.SZ", "CNH=X"]
     raw = yf.download(tickers, period="10y", interval="1d", progress=False)
     close_df, high_df, low_df, vol_df = raw["Close"], raw["High"], raw["Low"], raw["Volume"]
