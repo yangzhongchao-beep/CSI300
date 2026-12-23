@@ -1,12 +1,12 @@
 {
-  "total_predictions": 9,
+  "total_predictions": 10,
   "correct_predictions": 0,
   "weights": {
     "trend_ma": 0.25,
     "momentum_rsi_macd": 0.15,
     "valuation_pe_pb": 0.15,
-    "national_team_etf": 0.2,
-    "social_financing_macro": 0.15,
+    "national_team_etf": 0.25,
+    "social_financing_macro": 0.1,
     "rmb_liquidity": 0.1
   },
   "lessons": [
@@ -14,6 +14,6 @@
     "缺乏国家队资金介入且市场量能平稳时，沪深300极易贴合均线惯性窄幅震荡。",
     "在无明显增量资金与强催化的静默期，应降低方向性突破预期并控制仓位。",
     "国家队ETF单日放量后若次日缩量，短线冲高动能易衰退并进入横盘。",
-    "核心行情与宏观数据缺失时，优先以国家队资金监控与均线趋势为参考基准。"
+    "核心行情数据缺失且资金量比低于1时，应优先维持震荡观望策略。"
   ]
 }
