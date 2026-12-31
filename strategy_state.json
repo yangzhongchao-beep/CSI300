@@ -1,19 +1,19 @@
 {
-  "total_predictions": 13,
+  "total_predictions": 14,
   "correct_predictions": 0,
   "weights": {
-    "trend_ma": 0.25,
+    "trend_ma": 0.3,
     "momentum_rsi_macd": 0.15,
-    "valuation_pe_pb": 0.1,
+    "valuation_pe_pb": 0.05,
     "national_team_etf": 0.3,
     "social_financing_macro": 0.1,
     "rmb_liquidity": 0.1
   },
   "lessons": [
     "缺乏国家队资金介入且市场量能平稳时，沪深300极易贴合均线惯性窄幅震荡。",
-    "在无明显增量资金与强催化的静默期，应降低方向性突破预期并控制仓位。",
     "核心数据静默与异动信号缺失时，应优先依托均线与平稳量能维持观望策略。",
-    "国家队ETF单日放量后若次日缩量，短线冲高动能易衰退并进入横盘。",
-    "估值与汇率数据缺失期，ETF资金与技术均线权重应适度提升。"
+    "估值与汇率数据缺失期，ETF资金与技术均线权重应适度提升。",
+    "在无明显增量资金与强催化的静默期，应降低方向性突破预期并控制仓位。",
+    "国家队ETF单日放量后若次日缩量，短线冲高动能易衰退并进入横盘。"
   ]
 }
